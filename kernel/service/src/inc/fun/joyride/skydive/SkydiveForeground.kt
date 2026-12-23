@@ -50,8 +50,18 @@ class SkydiveForeground : android.app.Service() {
     @Volatile var generation = -1L
         private set
     private val prefs by lazy { getSharedPreferences("call", MODE_PRIVATE) }
-    private val duration by lazy { prefs.getInt("minutes", transport.getInt("skydiveCallMs") / 60000)
-        .coerceIn(10, 120) * 60000L }
+    private val duration by lazy { prefs.getInt("minutes", 0).coerceIn(0,120)*60000L }
+    private val renew = object : Runnable {
+        override fun run() {
+            if (active !== this@SkydiveForeground || !audioOnly) return
+            wake?.acquire(35*60000L)
+            main.postDelayed(this,30*60000L)
+        }
+    }
+    internal fun stopAll() {
+        stopService(Intent(this,inc.`fun`.joyride.BroService::class.java))
+        end()
+    }
     private var audioOnly = false
     private var ready = false
     private var wake: PowerManager.WakeLock? = null
@@ -74,8 +84,8 @@ class SkydiveForeground : android.app.Service() {
         val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
         val title = if (audioOnly) "Joyride PB · Voice only" else getString(R.string.session_active)
         return Notification.Builder(this, "session").setSmallIcon(R.drawable.notification_cursor)
-            .setContentTitle(title).setContentText(if (audioOnly) "Screen sharing ended. Tap to stop voice."
-                else "Tap to stop sharing and control")
+            .setContentTitle(title).setContentText(if (audioOnly) "Voice only · Tap to stop voice and Hey Bro"
+                else "Tap to stop sharing and Hey Bro")
             .setContentIntent(stop).setOngoing(true).build()
     }
 
@@ -83,13 +93,26 @@ class SkydiveForeground : android.app.Service() {
         if (active !== this || audioOnly) return
         if (!getSystemService(PowerManager::class.java)!!.isInteractive ||
             getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked) screenOff()
-        else end()
+        else {
+            // Some phones deliver projection revocation just before SCREEN_OFF.
+            target=null
+            interruptInput()
+            projectionGone=true
+            main.postDelayed({
+                if (active === this && !audioOnly) {
+                    if (!getSystemService(PowerManager::class.java)!!.isInteractive ||
+                        getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked) screenOff()
+                    else end()
+                }
+            },500)
+        }
     }
+    private var projectionGone=false
 
     private fun screenOff() {
         if (active !== this || audioOnly) return
         val manager = getSystemService(NotificationManager::class.java)!!
-        if (!ready || microphone == null || !prefs.getBoolean("lockedVoice", false) ||
+        if (!ready || microphone == null || !prefs.getBoolean("lockedVoice", true) ||
             !manager.areNotificationsEnabled() || manager.getNotificationChannel("session")?.importance == NotificationManager.IMPORTANCE_NONE)
             return end("Screen locked")
         audioOnly = true
@@ -102,7 +125,8 @@ class SkydiveForeground : android.app.Service() {
         try {
             startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             wake = getSystemService(PowerManager::class.java)!!.newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK, "Joyride:Voice").apply { acquire(duration) }
+                PowerManager.PARTIAL_WAKE_LOCK, "Joyride:Voice").apply { setReferenceCounted(false) }
+            renew.run()
             MainActivity.update("Voice only · Restart to share the screen")
         } catch (_: RuntimeException) { end("Could not continue voice") }
     }
@@ -111,7 +135,7 @@ class SkydiveForeground : android.app.Service() {
     }
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "stop") { end(); stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == "stop") { stopAll(); stopSelf(); return START_NOT_STICKY }
         if (active != null) return START_NOT_STICKY
         val projection = intent?.getParcelableExtra("projection", Intent::class.java)
         val task = intent?.getStringExtra("task")
@@ -143,7 +167,7 @@ class SkydiveForeground : android.app.Service() {
             check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
             peer = SkydivePeer(this, task, projection, captureSize()).also { it.start() }
             main.postDelayed(deadline, handshake.toLong())
-            main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
+            if (duration>0) main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
                 duration)
         } catch (_: Exception) { end("Could not start screen sharing. Check app control and try again.") }
         return START_NOT_STICKY
@@ -171,7 +195,7 @@ class SkydiveForeground : android.app.Service() {
     }
 
     fun observe() {
-        if (audioOnly || active !== this) return
+        if (projectionGone || audioOnly || active !== this) return
         val bounds = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
         val resized = bounds != screen
         val next = runCatching { ax.target() }.getOrNull()
@@ -215,7 +239,7 @@ class SkydiveForeground : android.app.Service() {
     }
 
     fun dispatch(method: String, p: JSONObject, done: (Boolean) -> Unit) {
-        if (audioOnly || active !== this) return done(false)
+        if (projectionGone || audioOnly || active !== this) return done(false)
         if (method == "drag" && p.optString("phase") == "cancel") {
             gesture?.cancel(p.optLong("gesture_id", -1))
             return done(true)
