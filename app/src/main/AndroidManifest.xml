@@ -25,6 +25,8 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity android:name=".UnlockActivity" android:exported="false" android:excludeFromRecents="true"
+            android:taskAffinity="" android:showWhenLocked="true" android:turnScreenOn="true" android:launchMode="singleTop"/>
         <activity-alias android:name="${applicationId}.WidgetStart"
             android:targetActivity=".MainActivity" android:exported="false"/>
         <service android:name=".BroService" android:foregroundServiceType="microphone" android:exported="false"/>
