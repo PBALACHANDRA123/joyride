@@ -179,7 +179,19 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                     val signal = SkydiveSignaling({ login.access(refresh) }, SystemClock::elapsedRealtime,
                         owner.handshake, Dispatchers.IO.asExecutor()).also { exchange = it }
                     if (closed) error("Stopped")
-                    try { signal.answer(sdp, ink) }
+                    // Retry only failures that occur before a connection is established.
+                    suspend fun connect(): SkydiveSignaling.Answer {
+                        var failures = 0
+                        while (!closed) {
+                            try { return signal.answer(sdp, ink) }
+                            catch (e: java.io.IOException) {
+                                if (e !is java.net.UnknownHostException && e !is java.net.ConnectException) throw e
+                                delay(inc.`fun`.joyride.BroRules.retryDelay(++failures) ?: throw e)
+                            }
+                        }
+                        error("Stopped")
+                    }
+                    try { connect() }
                     catch (e: SkydiveSignaling.Status) {
                         if (e.code != 401 || closed) throw e
                         refresh = true
