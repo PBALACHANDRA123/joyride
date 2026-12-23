@@ -1,6 +1,9 @@
 package inc.`fun`.joyride
 
 import android.Manifest
+import android.hardware.biometrics.BiometricManager.Authenticators
+import android.hardware.biometrics.BiometricPrompt
+import android.os.CancellationSignal
 import android.animation.ValueAnimator
 import android.app.AlertDialog
 import android.app.StatusBarManager
@@ -66,6 +69,30 @@ class MainActivity : ComponentActivity() {
     private var widgetStart = false
     private var offerWidget = false
     private var pendingStart = false
+    private var instruction = ""
+    private var authSignal: CancellationSignal? = null
+    private val callPrefs by lazy { getSharedPreferences("call", MODE_PRIVATE) }
+
+    private fun authenticate(action: () -> Unit) {
+        if (authSignal != null) return
+        if (getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure != true) {
+            Toast.makeText(this, "Set a phone PIN or password first", Toast.LENGTH_LONG).show()
+            return
+        }
+        val signal = CancellationSignal()
+        authSignal = signal
+        BiometricPrompt.Builder(this).setTitle("Verify to use Joyride PB")
+            .setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL)
+            .build().authenticate(signal, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    authSignal = null
+                    if (!isDestroyed && !isFinishing && !signal.isCanceled) action()
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    authSignal = null
+                }
+            })
+    }
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
 
@@ -88,6 +115,7 @@ class MainActivity : ComponentActivity() {
         unwrapped = state?.getBoolean("unwrapped") == true
         awaitingLogin = state?.getBoolean("awaitingLogin") ?: signing
         accessStep = state?.getString("accessStep")?.let(AccessStep::valueOf) ?: AccessStep.INTRO
+        instruction = state?.getString("instruction").orEmpty()
         pendingStart = state?.getBoolean("pendingStart") == true
         controlsWait.deadline = state?.getLong("controlsDeadline") ?: 0L
         accessDenied = state?.getBoolean("accessDenied") == true
@@ -111,6 +139,7 @@ class MainActivity : ComponentActivity() {
         out.putString("accessStep", accessStep.name)
         out.putBoolean("accessDenied", accessDenied)
         out.putBoolean("widgetStart", widgetStart)
+        if (pendingStart) out.putString("instruction", instruction)
         out.putBoolean("pendingStart", pendingStart)
         out.putLong("controlsDeadline", controlsWait.deadline)
     }
@@ -366,7 +395,7 @@ class MainActivity : ComponentActivity() {
         val resumeStart = pendingStart
         pendingStart = false
         show(Page.HOME)
-        if (resumeStart) startVoice()
+        if (resumeStart) startVoice(instruction)
     }
 
     private fun addWidget() {
@@ -404,8 +433,20 @@ class MainActivity : ComponentActivity() {
         if (pendingStart || signing || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
         val session = SkydiveForeground.active
+        val prefs = getSharedPreferences("call", MODE_PRIVATE)
         if (session != null) {
-            val current = session.muted ?: return
+            for (up in listOf(true, false)) {
+                options.menu.add(if (up) "Volume +" else "Volume −").setOnMenuItemClickListener {
+                    if (!session.volume(up)) Toast.makeText(this, "Volume unavailable", Toast.LENGTH_SHORT).show()
+                    true
+                }
+            }
+            options.menu.add("Lock phone").setOnMenuItemClickListener {
+                if (!session.lockPhone()) Toast.makeText(this, "Could not lock phone", Toast.LENGTH_SHORT).show()
+                true
+            }
+            val current = session.muted
+            if (current != null)
             options.menu.add(if (current) R.string.unmute_microphone else R.string.mute_microphone).setOnMenuItemClickListener {
                 session.setMicrophoneMuted(!current)
                 true
@@ -413,6 +454,58 @@ class MainActivity : ComponentActivity() {
             options.setOnDismissListener { popup = null }
             popup = options
             return options.show()
+        }
+        if (!accessDenied) options.menu.add("Run a typed task").setOnMenuItemClickListener {
+            val input = EditText(this).apply {
+                hint = "Describe what to do on screen"
+                minLines = 2
+                maxLines = 6
+                filters = arrayOf(android.text.InputFilter.LengthFilter(8192))
+            }
+            AlertDialog.Builder(this).setTitle("Task without microphone")
+                .setMessage("Joyride can read and control apps while sharing. Watch the task and tap Stop to interrupt.")
+                .setView(input).setNegativeButton("Cancel", null)
+                .setPositiveButton("Continue") { _, _ ->
+                    val task = input.text.toString().trim()
+                    if (task.isNotEmpty()) startVoice(task)
+                }.show()
+            true
+        }
+        val secure = prefs.getBoolean("verify", false)
+        options.menu.add("Require unlock to start").apply {
+            isCheckable = true
+            isChecked = secure
+            setOnMenuItemClickListener {
+                authenticate { prefs.edit().putBoolean("verify", !secure).apply() }
+                true
+            }
+        }
+        val minutes = prefs.getInt("minutes", 30)
+        options.menu.add("Session length · $minutes min").setOnMenuItemClickListener {
+            val times = listOf(10, 30, 60, 120)
+            AlertDialog.Builder(this).setTitle("Maximum session length")
+                .setSingleChoiceItems(times.map { "$it minutes" }.toTypedArray(), times.indexOf(minutes)) { dialog, i ->
+                    prefs.edit().putInt("minutes", times[i]).apply()
+                    dialog.dismiss()
+                }.show()
+            true
+        }
+        val lockedVoice = prefs.getBoolean("lockedVoice", false)
+        options.menu.add("Voice while locked").apply {
+            isCheckable = true
+            isChecked = lockedVoice
+            setOnMenuItemClickListener {
+                if (lockedVoice) prefs.edit().putBoolean("lockedVoice", false).apply()
+                else AlertDialog.Builder(this@MainActivity).setTitle("Keep voice on while locked?")
+                    .setMessage("Your microphone stays connected to ChatGPT unless muted. Screen sharing and control end until you start a new session. Allow notifications so you can tap to stop voice.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Enable") { _, _ ->
+                        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+                            prefs.edit().putBoolean("lockedVoice", true).apply()
+                        else requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
+                    }.show()
+                true
+            }
         }
         options.menu.add(R.string.add_widget).setOnMenuItemClickListener {
             addWidget()
@@ -447,17 +540,24 @@ class MainActivity : ComponentActivity() {
         options.show()
     }
 
-    private fun startVoice() {
+    private fun startVoice(task: String = "") {
+        if (callPrefs.getBoolean("verify", false)) authenticate { beginSession(task) }
+        else beginSession(task)
+    }
+
+    private fun beginSession(task: String) {
         if (page != Page.HOME || accessDenied || signing || live || pendingStart) return
         offerWidget = false
         message = ""
         if (!login.signedIn) return show(Page.SIGN_IN)
+        instruction = task
         pendingStart = true
         controlsWait.begin(SystemClock.uptimeMillis())
         refresh()
     }
 
     private fun requestVoicePermissions() {
+        if (instruction.isNotEmpty()) return share()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
         else share()
@@ -475,6 +575,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
+        if (code == 3) {
+            val granted = grants.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            getSharedPreferences("call", MODE_PRIVATE).edit().putBoolean("lockedVoice", granted).apply()
+            if (!granted) Toast.makeText(this, "Allow notifications in Settings to enable locked voice", Toast.LENGTH_LONG).show()
+            return
+        }
         if (code != MICROPHONE || !pendingStart) return
         if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
         else {
@@ -491,7 +597,7 @@ class MainActivity : ComponentActivity() {
         if (result == RESULT_OK && data != null && login.signedIn && !live) {
             if (!connected) message = getString(R.string.controls_timeout)
             else startForegroundService(Intent(this, SkydiveForeground::class.java)
-                .putExtra("projection", data).putExtra("task", ""))
+                .putExtra("projection", data).putExtra("task", instruction))
         }
         refresh()
     }
@@ -527,6 +633,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        authSignal?.cancel()
         dialog?.dismiss()
         super.onDestroy()
     }
