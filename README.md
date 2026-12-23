@@ -1,40 +1,29 @@
-# <img src="docs/icon.svg" width="40" height="40" align="absmiddle" alt=""> Joyride
+# Joyride PB 0.1.27-pb1
 
-An experimental port of OpenAI's Skydive to Android. **[Install Here](https://github.com/fundotinc/joyride/releases/latest)**
+Personal Android fork of [Joyride v0.1.27](https://github.com/fundotinc/joyride/tree/v0.1.27) at e82b9444f984588687801605d6afc2551daadbb4. The separate package inc.fun.joyride.pb can coexist with upstream. Requires ARM Android 13+ and a ChatGPT account with Skydive access. Account limits and server availability still apply. This is an experimental client.
 
-Joyride requires access to OpenAI’s Skydive, which is currently available to **ChatGPT Pro** users in supported regions outside the EU, Switzerland and the UK. See the [OpenAI announcement](https://openai.com/index/meet-skydive/) for full eligibility criteria.
+## Setup and controls
 
-The same APK works on 32-bit and 64-bit ARM phones running **Android 13 or later**.
+1. Open Joyride PB, sign in, and enable Joyride Controls (PB) in Accessibility. This service can read and act on screen content. Avoid sharing sensitive screens.
+2. Before starting, open the three-dot menu. Session length offers 10, 30 (default), 60 or 120 minutes including connection time. Require unlock to start uses the system biometric or device credential prompt for new sessions. Stop remains available without authentication.
+3. Start a voice session and approve microphone and screen sharing, or choose Run a typed task to submit one instruction without microphone access. Stay present while the app acts. Tap Stop to end the session.
+4. During a session, the menu has Volume +, Volume − and Lock phone. Voice sessions also have microphone mute. The WebRTC client enables incoming voice playback when provided by the server. The app allows 30 seconds for setup and 12 seconds for temporary WebRTC disconnections. A closed channel, server termination or usage limit can end a session sooner.
+5. Voice while locked is off by default. If enabled, allow notifications. After connection, locking ends video and input. Unless muted, the microphone continues streaming to ChatGPT until the call ends. Tap the notification to stop. To share again after unlocking, stop and start a fresh session. Locking ends typed tasks. Some devices or servers may terminate voice on projection loss.
 
-[![Discord](https://img.shields.io/discord/1544483755685585028?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/qYBbGmwBhr)
+## Device checks before relying on the build
 
-https://github.com/user-attachments/assets/b813320c-8d24-4f45-96f4-c1636f3f0c61
-
-[Install the latest APK](https://github.com/fundotinc/joyride/releases/latest)
-
-## How to use
-
-1. Unpack the Joyride package.
-2. Sign in with ChatGPT.
-3. Tap **Enable app access**, then turn on [**Joyride Controls**](docs/controls.jpg) in Android’s Accessibility settings.
-4. Tap **Start**.
-
-On Samsung Galaxy, go to **Accessibility → Installed apps → Joyride Controls** and turn on the top switch.
-
-To launch from Quick Settings, open the **•••** menu, choose **Add to Quick Settings**, and confirm. Tap the Joyride tile to start a session. When it shows **Active**, tap it again to stop sharing.
-
-To add a home screen widget, open the **•••** menu and choose [**Add Widget to Home**](docs/widget.png). Tap Joy in the widget to start a session. The widget stays empty until the session ends and Joy returns.
-
-During a session, Joyride shares your screen and microphone audio with OpenAI. Return to Joyride and tap **Stop** to end sharing. Sessions end automatically after 10 minutes.
-
-Choose **••• → Mute microphone** in Joyride while connecting or during a call. Screen sharing and remote control continue. Choose **Unmute microphone** in the same menu to speak again.
+- Confirm cancellation of biometric or screen consent never starts sharing. Test widget and Quick Settings starts too.
+- Test a short voice call with headphones and speaker, then a session longer than ten minutes if allowance permits. Check volume, mute, temporary network loss and Stop.
+- Lock with the voice option off and on. Confirm screen control ends, notification stops voice, and unlocking never automatically reopens sharing.
+- Try a harmless typed task with microphone permission denied. Check that Android shows screen sharing and no microphone use.
+- Cellular and other apps’ calls can compete for audio. This build does not capture another call or provide desktop feature parity.
 
 ## Develop
 
 Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, and Node 24+. Set `JAVA_HOME` and `ANDROID_HOME`.
 
 For a debug build, run `./gradlew assembleDebug` and install `app/build/outputs/apk/debug/app-debug.apk`.
-Look for **Joyride Dev** and **Joyride Controls (Dev)** when testing alongside the release app.
+Look for **Joyride PB** and **Joyride Controls (PB)** when testing alongside the release app.
 
 ```sh
 ./gradlew testDebugUnitTest lintRelease
@@ -46,10 +35,6 @@ The [device benchmark](docs/benchmark.md) runs locally without a ChatGPT account
 
 ## Release
 
-Bump `versionCode` and `versionName` in `app/build.gradle.kts`. Point `SKYDROID_KEY_DIR` (default `~/.local/share/skydroid`) at the original `release.p12` (alias `skydroid`) and its one-line `password` file.
+Use a private signing keystore with alias skydroid. Set SKYDROID_STORE to the absolute path and SKYDROID_PASSWORD to its password locally. Run ./gradlew assembleRelease and verify the APK with apksigner. Signing credentials are excluded from source. An APK signed with a different key requires uninstalling the old PB build first, which clears its data.
 
-Run `./scripts/release.sh` to test, sign, and verify. Attach `joyride.apk` and `joyride.apk.sha256` from `app/build/outputs/apk/release/` to a private GitHub Release.
-
----
-
-[MIT License](LICENSE). Made by [fun.inc](https://fun.inc/). Not affiliated with OpenAI.
+Upstream code is distributed under the [MIT License](LICENSE). This fork is unaffiliated with OpenAI and the upstream team.
