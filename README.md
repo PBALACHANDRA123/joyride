@@ -1,6 +1,17 @@
-# Joyride PB 0.1.27-pb1
+# Joyride PB 0.1.27-pb2
 
 Personal Android fork of [Joyride v0.1.27](https://github.com/fundotinc/joyride/tree/v0.1.27) at e82b9444f984588687801605d6afc2551daadbb4. The separate package inc.fun.joyride.pb can coexist with upstream. Requires ARM Android 13+ and a ChatGPT account with Skydive access. Account limits and server availability still apply. This is an experimental client.
+
+## Hey Bro
+
+Open the three-dot menu when no session is running. Choose **Hey Bro · Memory & tasks → Enable Hey Bro**, grant microphone and notification access, and wait for “Listening locally”. Say **Hey Bro**, pause for the tone, then give one English command. Re-enable after reboot, force stop or sign-out. This is a foreground microphone service with a visible Stop action. It may drain the battery. It pauses during calls and screen sessions. Android and device power management may interrupt it.
+
+- Try “What time is it”, “Battery level”, “Volume up”, “Volume down”, “Cancel” or “Stop listening”. Wake words do not verify the speaker. Anyone nearby may trigger these commands, including while locked.
+- With your phone unlocked, say “Remember I study Japanese” or “Remind me in five minutes to study”. Spoken times support one to fifteen minutes. Other recognized speech becomes a local draft for review. Voice recognition uses the included English Vosk model. Audio is processed in memory. Recognition can be inaccurate.
+- In Memory & tasks, save notes or choose a date and time for a reminder. Schedule media volume down runs one local step automatically. It skips calls and delays over ten minutes. Android can delay alerts. Tap the alert, select the item and review the text before Run. A new screen session needs consent. Choose Delete to remove an item and its alarm. Notes and task drafts persist on this device across sign-outs until deleted or app storage is cleared. Avoid storing secrets. Use Require unlock to start to protect access to the list.
+- Microphone failures and initial DNS or connection failures have up to three retries with delays of one, three and nine seconds. Server limits, declined permissions and previously dispatched tasks are never automatically retried.
+
+The Gradle build verifies the SHA-256 of the Vosk English 0.15 ZIP. If missing, the build downloads the model from Alpha Cephei. The APK works offline for the local commands. Skydive requires network access and eligibility. See app/src/main/assets/licenses for speech attribution.
 
 ## Setup and controls
 
