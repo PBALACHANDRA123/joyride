@@ -29,7 +29,9 @@ internal object BroRules {
         "volume down", "turn it down" -> "down"
         "time", "what time is it", "what is the time" -> "time"
         "battery", "battery level", "battery status" -> "battery"
-        "stop listening" -> "stop"
+        "lock phone", "lock my phone", "lock the phone", "lock screen", "lock my screen" -> "lock"
+        "unlock phone", "unlock my phone", "unlock the phone", "unlock screen", "unlock my screen", "wake up phone" -> "unlock"
+        "stop listening" -> "cancel"
         "cancel", "never mind" -> "cancel"
         else -> "task"
     }
@@ -105,7 +107,7 @@ internal class BroTasks(val ctx: Context) {
             when (i) {
                 0 -> if (BroService.running) a.stopService(Intent(a,BroService::class.java))
                     else AlertDialog.Builder(a).setTitle("Listen for Hey Bro?")
-                        .setMessage("The microphone listens locally while the notification is active, including when locked. No recordings are saved. This uses battery. Say Hey Bro, pause for the tone, then speak English. Tap Stop in the notification to turn it off.")
+                        .setMessage("Hey Bro keeps listening until Stop, including while locked. During Skydive calls the unmuted microphone is also shared with ChatGPT. Others nearby can trigger voice commands. No recordings are saved. This uses battery. Say Hey Bro, pause for the tone, then speak English. Tap Stop in the notification to turn it off.")
                         .setPositiveButton("Enable") { _,_-> a.enableBro(true) }.setNegativeButton("Cancel",null).show()
                 1,2 -> {
                     if (i == 2 && !allowed()) { a.enableBro(false); return@setItems }
@@ -129,7 +131,7 @@ internal class BroTasks(val ctx: Context) {
                         }.setNegativeButton("Cancel",null).show()
                 }
                 3 -> AlertDialog.Builder(a).setTitle("Say Hey Bro, then wait for the tone")
-                    .setMessage("Volume up / Volume down\nWhat time is it\nBattery level\nRemember I study Japanese\nRemind me in five minutes to study\nStop listening\n\nOther speech becomes a task for review. Unlock for personal tasks. Select a note to include it in a new AI task. Timers can be delayed by Android.")
+                    .setMessage("Volume up / Volume down\nWhat time is it\nBattery level\nRemember I study Japanese\nRemind me in five minutes to study\nLock my phone / Unlock my phone\n\nUse Android authentication to unlock. Press Stop to end listening. Other speech becomes a task for review. Unlock for personal tasks. Select a note to include it in a new AI task. Timers can be delayed by Android.")
                     .setPositiveButton("Back") { _,_->again() }.show()
                 4 -> {
                     if (!allowed()) { a.enableBro(false); return@setItems }

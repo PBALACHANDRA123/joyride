@@ -39,7 +39,7 @@ class StartTile : TileService() {
     override fun onClick() {
         val session = SkydiveForeground.active
         when {
-            session != null -> session.end()
+            session != null -> session.stopAll()
             // A timeout can end sharing just before the user's stop tap arrives.
             qsTile?.state == Tile.STATE_ACTIVE -> showSession(false)
             isLocked -> unlockAndRun { launch() }

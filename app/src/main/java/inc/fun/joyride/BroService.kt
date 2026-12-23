@@ -7,6 +7,7 @@ import android.os.*
 import android.speech.tts.TextToSpeech
 import inc.`fun`.joyride.skydive.SkydiveForeground
 import org.json.JSONObject
+import inc.`fun`.joyride.skydive.SkydiveWindows
 import org.vosk.Model
 import org.vosk.Recognizer
 import java.io.File
@@ -24,7 +25,19 @@ class BroService : Service() {
     private val tasks by lazy { BroTasks(this) }
     private val audio by lazy { getSystemService(AudioManager::class.java)!! }
     private val locked get() = getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked
-    private val busy get() = SkydiveForeground.active != null || audio.mode != AudioManager.MODE_NORMAL
+    private val busy get() = audio.mode != AudioManager.MODE_NORMAL
+    private val cpu by lazy {
+        getSystemService(PowerManager::class.java)!!.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Joyride:HeyBro")
+            .apply { setReferenceCounted(false) }
+    }
+    private val main = Handler(Looper.getMainLooper())
+    private val renew = object : Runnable {
+        override fun run() {
+            if (closed) return
+            cpu.acquire(35*60000L)
+            main.postDelayed(this,30*60000L)
+        }
+    }
     private var speech: TextToSpeech? = null
     @Volatile private var ready = false
     @Volatile private var closed = false
@@ -41,14 +54,16 @@ class BroService : Service() {
         if (!closed) tasks.notes.notify(802,notification(line))
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "stop" || !tasks.allowed() || tasks.notes.getNotificationChannel("bro-mic").importance == 0) {
+        if (intent?.action == "stop") SkydiveForeground.active?.end()
+        if (intent?.action == "stop" || checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED || !tasks.allowed() || tasks.notes.getNotificationChannel("bro-mic").importance == 0) {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (started) return START_NOT_STICKY
+        if (started) return START_STICKY
         startForeground(802,notification("Preparing offline English recognition…"))
         started = true
         running = true
+        renew.run()
         speech = TextToSpeech(this) { result ->
             if (!closed && result == TextToSpeech.SUCCESS) ready = (speech?.setLanguage(Locale.US) ?: -1) >= 0
         }
@@ -56,12 +71,16 @@ class BroService : Service() {
             try {
                 Model(unpack()).use { model ->
                     Recognizer(model,16000f,"[\"hey bro\",\"[unk]\"]").use { wake ->
-                        Recognizer(model,16000f).use { command -> listen(wake,command) }
+                        Recognizer(model,16000f).use { command ->
+                            Recognizer(model,16000f,"""["lock my phone","unlock my phone","lock phone","unlock phone","lock screen","unlock screen","wake up phone","volume up","volume down","battery level","what time is it","cancel","[unk]"]""").use { short ->
+                                listen(wake,command,short)
+                            }
+                        }
                     }
                 }
             } catch (_: Exception) { failed() } catch (_: LinkageError) { failed() }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun failed() {
@@ -98,69 +117,96 @@ class BroService : Service() {
         val end = SystemClock.elapsedRealtime()+ms
         while (!closed && SystemClock.elapsedRealtime()<end) Thread.sleep(80)
     }
-    private fun listen(wake: Recognizer, command: Recognizer) {
-        var errors = 0
+    private fun listen(wake: Recognizer, command: Recognizer, short: Recognizer) {
+        var errors=0
         val samples=ShortArray(1600)
         while (!closed) {
-            if (busy) {
-                status("Paused during a call or screen session")
-                while (!closed && busy) pause(500)
+            val call=SkydiveForeground.active
+            if (call == null && busy || call != null && call.muted != false) {
+                status("Paused for another call or muted microphone")
+                CallAudio.clear()
+                while (!closed && SkydiveForeground.active === call &&
+                    (if (call==null) busy else call.muted != false)) pause(350)
                 continue
             }
-            val begin = SystemClock.elapsedRealtime()
-            var text: String? = null
+            var mic: AudioRecord?=null
+            val begin=SystemClock.elapsedRealtime()
+            var text:String?=null
             try {
-                val mic=AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,16000,
-                    AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(32000,AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)))
-                try {
-                    wake.reset()
+                wake.reset()
+                CallAudio.clear()
+                if (call==null) {
+                    mic=AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,16000,
+                        AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,
+                        maxOf(32000,AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)))
                     mic.startRecording()
                     check(mic.recordingState==AudioRecord.RECORDSTATE_RECORDING)
-                    status("Listening locally · Say Hey Bro")
-                    var until = 0L
-                    while (!closed && !busy) {
-                        val n=mic.read(samples,0,samples.size)
-                        check(n>0)
-                        if (until == 0L) {
-                            if (wake.acceptWaveForm(samples,n) && BroRules.wake(JSONObject(wake.result).optString("text"))) {
-                                status("Listening for a command…")
-                                runCatching {
-                                    val tone=ToneGenerator(AudioManager.STREAM_MUSIC,55)
-                                    try { tone.startTone(ToneGenerator.TONE_PROP_BEEP,100);pause(150) }
-                                    finally { tone.release() }
-                                }
-                                command.reset()
-                                until=SystemClock.elapsedRealtime()+9500
+                }
+                status(if (call==null) "Listening locally · Say Hey Bro" else "Using the Skydive microphone · Say Hey Bro")
+                var until=0L
+                while (!closed && SkydiveForeground.active === call &&
+                    (if (call==null) !busy else call.muted==false)) {
+                    val data=if (mic==null) CallAudio.next() ?: continue else samples
+                    val n=mic?.read(data,0,data.size) ?: data.size
+                    check(n>0)
+                    if (until==0L) {
+                        if (wake.acceptWaveForm(data,n) && BroRules.wake(JSONObject(wake.result).optString("text"))) {
+                            status("Listening for a command…")
+                            runCatching {
+                                val tone=ToneGenerator(AudioManager.STREAM_MUSIC,55)
+                                try { tone.startTone(ToneGenerator.TONE_PROP_BEEP,100);pause(150) }
+                                finally { tone.release() }
                             }
-                        } else {
-                            val complete=command.acceptWaveForm(samples,n)
-                            if (complete || SystemClock.elapsedRealtime()>=until) {
-                                text=JSONObject(if (complete) command.result else command.finalResult).optString("text").trim()
-                                break
-                            }
+                            CallAudio.clear()
+                            command.reset()
+                            short.reset()
+                            until=SystemClock.elapsedRealtime()+9500
+                        }
+                    } else {
+                        val finished=short.acceptWaveForm(data,n)
+                        val complete=command.acceptWaveForm(data,n)
+                        if (complete || SystemClock.elapsedRealtime()>=until || finished) {
+                            val local=JSONObject(if (finished) short.result else short.finalResult).optString("text").trim()
+                            val free=JSONObject(if (complete) command.result else command.finalResult).optString("text").trim()
+                            text=if (BroRules.localCommand(local)!="task") local else free
+                            break
                         }
                     }
-                } finally { mic.release() }
+                }
                 errors=0
             } catch (e: RuntimeException) {
-                if (SystemClock.elapsedRealtime()-begin > 30000) errors=0
-                val delay=BroRules.retryDelay(++errors) ?: throw e
-                status("Microphone unavailable · retry $errors of 3")
+                mic?.release()
+                mic=null
+                if (SystemClock.elapsedRealtime()-begin>30000) errors=0
+                val delay=BroRules.retryDelay(++errors) ?: 30000L
+                status("Microphone unavailable · retrying in ${delay/1000}s")
                 pause(delay)
                 continue
-            }
-            if (!closed && !busy && text!=null) {
+            } finally { mic?.release() }
+            if (!closed && SkydiveForeground.active === call && text!=null &&
+                (if (call==null) !busy else call.muted==false)) {
+                if (call!=null && BroRules.localCommand(text)=="task") continue
                 val response=handle(text)
                 if (response!=null && !closed) {
                     status(response)
-                    if (ready) speech?.speak(response,TextToSpeech.QUEUE_FLUSH,null,"bro")
+                    if (ready && call==null) speech?.speak(response,TextToSpeech.QUEUE_FLUSH,null,"bro")
                     pause(450)
                     val end=SystemClock.elapsedRealtime()+6000
                     while (!closed && speech?.isSpeaking==true && SystemClock.elapsedRealtime()<end) pause(100)
                 }
             }
         }
+    }
+
+    private fun requestUnlock() {
+        if (closed) return
+        val request=Intent(this,UnlockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val tap=PendingIntent.getActivity(this,804,request,PendingIntent.FLAG_IMMUTABLE)
+        tasks.notes.notify(804,Notification.Builder(this,"bro-alert")
+            .setSmallIcon(R.drawable.notification_cursor).setContentTitle("Hey Bro · Unlock phone")
+            .setContentText("Tap to open Android unlock").setContentIntent(tap)
+            .setTimeoutAfter(30000).setAutoCancel(true).build())
+        runCatching { SkydiveWindows.instance?.startActivity(request) }
     }
     private fun handle(text: String): String? {
         if (text.isBlank()) return "Please say Hey Bro again"
@@ -169,8 +215,23 @@ class BroService : Service() {
             "time" -> return DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
             "battery" -> return "Battery " + getSystemService(BatteryManager::class.java)!!
                 .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + " percent"
-            "stop" -> { stopSelf();return null }
+            "lock" -> {
+                if (locked) return "Already locked"
+                if (SkydiveWindows.instance==null) return "Enable Joyride Controls in Accessibility"
+                main.post {
+                    if (!closed && SkydiveWindows.instance?.performGlobalAction(
+                        android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)!=true)
+                        status("Android could not lock the phone")
+                }
+                return null
+            }
+            "unlock" -> {
+                if (!locked && getSystemService(PowerManager::class.java)!!.isInteractive) return "Already unlocked"
+                main.post { requestUnlock() }
+                return "Use Android to unlock"
+            }
             "up","down" -> return runCatching {
+                SkydiveForeground.active?.let { return if (it.volume(action=="up")) "Volume $action" else "Volume unavailable" }
                 if (audio.isVolumeFixed) return "Volume unavailable"
                 audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,
                     if (action=="up") AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,AudioManager.FLAG_SHOW_UI)
@@ -188,6 +249,10 @@ class BroService : Service() {
     override fun onDestroy() {
         closed=true
         running=false
+        main.removeCallbacksAndMessages(null)
+        if (cpu.isHeld) cpu.release()
+        CallAudio.clear()
+        tasks.notes.cancel(804)
         speech?.shutdown()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()

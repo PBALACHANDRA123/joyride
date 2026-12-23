@@ -162,7 +162,7 @@ class MainActivity : ComponentActivity() {
             Page.SIGN_IN -> SetupView(this, false, ::goBack, ::signIn) {}
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
-                if (live) SkydiveForeground.active?.end() else startVoice()
+                if (live) SkydiveForeground.active?.stopAll() else startVoice()
             }, ::options) { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) }
         }
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
@@ -506,17 +506,29 @@ class MainActivity : ComponentActivity() {
                 true
             }
         }
-        val minutes = prefs.getInt("minutes", 30)
-        options.menu.add("Session length · $minutes min").setOnMenuItemClickListener {
-            val times = listOf(10, 30, 60, 120)
+        if (prefs.getBoolean("continuous",false)) {
+            options.menu.add("Disable automatic Hey Bro").setOnMenuItemClickListener {
+                prefs.edit().putBoolean("continuous",false).apply()
+                stopService(Intent(this,BroService::class.java))
+                true
+            }
+        } else if (prefs.contains("continuous")) {
+            options.menu.add("Enable Hey Bro on next Start").setOnMenuItemClickListener {
+                prefs.edit().remove("continuous").apply()
+                true
+            }
+        }
+        val minutes = prefs.getInt("minutes", 0)
+        options.menu.add(if (minutes==0) "Session length · Until Stop" else "Session length · $minutes min").setOnMenuItemClickListener {
+            val times = listOf(0, 10, 30, 60, 120)
             AlertDialog.Builder(this).setTitle("Maximum session length")
-                .setSingleChoiceItems(times.map { "$it minutes" }.toTypedArray(), times.indexOf(minutes)) { dialog, i ->
+                .setSingleChoiceItems(times.map { if (it==0) "Until Stop" else "$it minutes" }.toTypedArray(), times.indexOf(minutes)) { dialog, i ->
                     prefs.edit().putInt("minutes", times[i]).apply()
                     dialog.dismiss()
                 }.show()
             true
         }
-        val lockedVoice = prefs.getBoolean("lockedVoice", false)
+        val lockedVoice = prefs.getBoolean("lockedVoice", true)
         options.menu.add("Voice while locked").apply {
             isCheckable = true
             isChecked = lockedVoice
@@ -585,8 +597,25 @@ class MainActivity : ComponentActivity() {
 
     private fun requestVoicePermissions() {
         if (instruction.isNotEmpty()) return share()
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
+        if (!callPrefs.contains("continuous")) {
+            AlertDialog.Builder(this).setTitle("Keep voice on until Stop?")
+                .setMessage("Locking ends screen sharing. Your microphone can stay connected to ChatGPT while locked. Hey Bro listens locally after the call ends. Nearby voices can trigger lock commands. This uses extra battery. Press Stop to turn both off.")
+                .setPositiveButton("Until Stop") { _,_ ->
+                    callPrefs.edit().putBoolean("continuous",true).putBoolean("lockedVoice",true).putInt("minutes",0).apply()
+                    askMic()
+                }.setNegativeButton("This call only") { _,_ ->
+                    callPrefs.edit().putBoolean("lockedVoice",false).putInt("minutes",30).apply()
+                    askMic()
+                }.setOnCancelListener { pendingStart=false; refresh() }.show()
+        } else askMic()
+    }
+
+    private fun askMic() {
+        val permissions=if (callPrefs.getBoolean("continuous",false) || callPrefs.getBoolean("lockedVoice",false))
+            arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.POST_NOTIFICATIONS)
+            else arrayOf(Manifest.permission.RECORD_AUDIO)
+        if (permissions.any { checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED })
+            requestPermissions(permissions,MICROPHONE)
         else share()
     }
 
@@ -614,10 +643,10 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (code != MICROPHONE || !pendingStart) return
-        if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
+        if (grants.isNotEmpty() && grants.all { it==PackageManager.PERMISSION_GRANTED }) share()
         else {
             pendingStart = false
-            message = "Allow microphone access to start a voice session."
+            message = "Allow microphone and requested notification access to start."
             refresh()
         }
     }
@@ -628,8 +657,12 @@ class MainActivity : ComponentActivity() {
         pendingStart = false
         if (result == RESULT_OK && data != null && login.signedIn && !live) {
             if (!connected) message = getString(R.string.controls_timeout)
-            else startForegroundService(Intent(this, SkydiveForeground::class.java)
-                .putExtra("projection", data).putExtra("task", instruction))
+            else {
+                startForegroundService(Intent(this, SkydiveForeground::class.java)
+                    .putExtra("projection", data).putExtra("task", instruction))
+                if (instruction.isEmpty() && callPrefs.getBoolean("continuous",false) && !BroService.running)
+                    startForegroundService(Intent(this,BroService::class.java))
+            }
         }
         refresh()
     }
