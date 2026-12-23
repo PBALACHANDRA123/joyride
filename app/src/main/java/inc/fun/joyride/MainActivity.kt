@@ -119,6 +119,7 @@ class MainActivity : ComponentActivity() {
         pendingStart = state?.getBoolean("pendingStart") == true
         controlsWait.deadline = state?.getLong("controlsDeadline") ?: 0L
         accessDenied = state?.getBoolean("accessDenied") == true
+        openBro = state==null && intent.action=="inc.fun.joyride.BRO"
         widgetStart = state?.getBoolean("widgetStart") ?: isWidgetStart(intent)
         val saved = state?.getString("page")?.let(Page::valueOf)
         show(when {
@@ -429,6 +430,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var openBro = false
+    private fun broMenu() {
+        val open = { BroTasks(this).home(this) { task -> startVoice(task) } }
+        if (callPrefs.getBoolean("verify",false)) authenticate(open) else open()
+    }
+    internal fun enableBro(mic: Boolean) {
+        val permissions = if (mic) arrayOf(Manifest.permission.POST_NOTIFICATIONS,Manifest.permission.RECORD_AUDIO)
+            else arrayOf(Manifest.permission.POST_NOTIFICATIONS)
+        if (permissions.any { checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED }) {
+            requestPermissions(permissions,if (mic) 81 else 82)
+            return
+        }
+        val tasks=BroTasks(this)
+        if (!tasks.allowed() || (mic && tasks.notes.getNotificationChannel("bro-mic").importance==0)) {
+            Toast.makeText(this,"Enable Bro notifications in Android Settings",Toast.LENGTH_LONG).show()
+        } else if (mic) {
+            startForegroundService(Intent(this,BroService::class.java))
+            Toast.makeText(this,"Preparing Hey Bro. Check the notification.",Toast.LENGTH_LONG).show()
+        } else broMenu()
+    }
+
     private fun options(anchor: View) {
         if (pendingStart || signing || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
@@ -454,6 +476,10 @@ class MainActivity : ComponentActivity() {
             options.setOnDismissListener { popup = null }
             popup = options
             return options.show()
+        }
+        options.menu.add("Hey Bro · Memory & tasks").setOnMenuItemClickListener {
+            broMenu()
+            true
         }
         if (!accessDenied) options.menu.add("Run a typed task").setOnMenuItemClickListener {
             val input = EditText(this).apply {
@@ -529,6 +555,7 @@ class MainActivity : ComponentActivity() {
         options.menu.add(R.string.sign_out).setOnMenuItemClickListener {
             accessDenied = false
             awaitingLogin = false
+            stopService(Intent(this,BroService::class.java))
             login.signOut()
             setup.edit().remove("finished").apply()
             message = ""
@@ -575,6 +602,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
+        if (code == 81 || code == 82) {
+            if (grants.isNotEmpty() && grants.all { it==PackageManager.PERMISSION_GRANTED }) enableBro(code==81)
+            else Toast.makeText(this,"Required permissions were declined",Toast.LENGTH_LONG).show()
+            return
+        }
         if (code == 3) {
             val granted = grants.firstOrNull() == PackageManager.PERMISSION_GRANTED
             getSharedPreferences("call", MODE_PRIVATE).edit().putBoolean("lockedVoice", granted).apply()
@@ -608,6 +640,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        openBro = intent.action=="inc.fun.joyride.BRO"
         widgetStart = isWidgetStart(intent)
     }
 
@@ -615,6 +648,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         visible.value = this
         refresh()
+        if (openBro && !live && !pendingStart && page==Page.HOME) {
+            openBro=false
+            broMenu()
+        }
         if (widgetStart) {
             widgetStart = false
             if (page == Page.HOME && !live && !pendingStart) {
