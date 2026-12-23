@@ -93,10 +93,19 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
         }
     }
 
+    private val disconnected = Runnable { if (!closed) finish("Connection lost") }
     private val events = object : PeerEvents() {
         override fun onConnectionChange(state: PeerConnectionState) {
-            if (state == PeerConnectionState.FAILED || state == PeerConnectionState.DISCONNECTED ||
-                state == PeerConnectionState.CLOSED) finish("Connection lost")
+            main.post {
+                if (closed) return@post
+                when (state) {
+                    PeerConnectionState.CONNECTED -> main.removeCallbacks(disconnected)
+                    PeerConnectionState.DISCONNECTED -> if (!main.hasCallbacks(disconnected))
+                        main.postDelayed(disconnected, 12_000L)
+                    PeerConnectionState.FAILED, PeerConnectionState.CLOSED -> finish("Connection lost")
+                    else -> Unit
+                }
+            }
         }
     }
     private val listener = object : DataChannel.Observer {
@@ -142,7 +151,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                     tcpCandidatePolicy = TcpCandidatePolicy.DISABLED
                 }, events))
                 pc = peer
-                peer.setAudioPlayout(false)
+                peer.setAudioPlayout(voice)
                 peer.setAudioRecording(false)
                 if (voice) {
                     val source = f.createAudioSource(MediaConstraints()).also { audio = it }
@@ -211,7 +220,9 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             try {
                 if (closed) return@launch
                 val capturer = ScreenCapturerAndroid(permission, object : MediaProjection.Callback() {
-                    override fun onStop() = finish(null)
+                    override fun onStop() {
+                        main.post { if (!closed) owner.projectionStopped() }
+                    }
                     override fun onCapturedContentResize(width: Int, height: Int) {
                         main.post { if (!closed) owner.observe() }
                     }
@@ -232,7 +243,19 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
         }
     }
 
+    fun stopVideo() {
+        live = false
+        scope.launch {
+            if (closed) return@launch
+            track?.setEnabled(false)
+            runCatching { capture?.stopCapture() }
+            capture?.dispose()
+            capture = null
+        }
+    }
+
     override fun close() {
+        main.removeCallbacks(disconnected)
         closed = true
         live = false
         exchange?.close()
