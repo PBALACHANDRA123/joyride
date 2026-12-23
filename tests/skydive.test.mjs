@@ -1682,3 +1682,18 @@ test('long or repeated sleeps separate clicks even when their picture is the sam
     await stream.stop();
   }
 });
+
+test('PB forwards each volume key once and drops stale input after locking', async () => {
+  for (const key of ['volume_up','volume_down']) {
+    let n = 0;
+    const {stream, calls} = await setup({skydive_open:() => ({app:"phone",stream_id:"a",foreground:true,live_voice:true}), skydive_frame:() => video(++n,n)});
+    const first = await stream.next({video:true});
+    const sendKey = (command_id, picture) => stream.execute({command_id, command:"key " + key, input_video_capture_ntp_ms:picture.input_video_capture_ntp_ms});
+    await sendKey(1, first);
+    const next = await stream.next({video:true});
+    stream.redirect({forgetPictures:true});
+    await assert.rejects(sendKey(2, next), /Stale picture/);
+    assert.deepEqual(calls.filter(c => c.op === 'press_key').map(c => c.params.key), [key]);
+    await stream.stop();
+  }
+});
