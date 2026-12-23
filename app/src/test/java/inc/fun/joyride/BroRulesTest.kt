@@ -21,6 +21,21 @@ class BroRulesTest {
         assertEquals("up",BroRules.localCommand("volume up"))
         assertEquals("down",BroRules.localCommand("volume down"))
         assertEquals("task",BroRules.localCommand("don't turn it up"))
-        assertEquals("stop",BroRules.localCommand("stop listening"))
+        assertEquals("cancel",BroRules.localCommand("stop listening"))
+    }
+
+    @Test fun lockIsAnExactCommand() {
+        assertEquals("lock",BroRules.localCommand("Lock my phone"))
+        assertEquals("unlock",BroRules.localCommand("unlock my phone"))
+        assertEquals("unlock",BroRules.localCommand("unlock screen"))
+        assertEquals("task",BroRules.localCommand("do not lock my phone"))
+        assertEquals("task",BroRules.localCommand("remember unlock phone"))
+    }
+    @Test fun callAudioIsBoundedAndSigned() {
+        val pcm=byteArrayOf(0,128.toByte(),0,128.toByte(),0,128.toByte(),1,0,2,0,3,0)
+        assertArrayEquals(shortArrayOf(-32768,2),CallAudio.convert(pcm,48000,1))
+        assertArrayEquals(shortArrayOf(-32768),CallAudio.convert(pcm.copyOf(4),16000,2))
+        assertTrue(CallAudio.convert(pcm,0,1).isEmpty())
+        assertEquals(160,CallAudio.convert(ByteArray(882),44100,1).size)
     }
 }
